@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Outfoxed</string>
+    <string name="tagline">A Cooperative Whodunit Board Game</string>
+    <string name="start_investigation">Start Investigation</string>
+    <string name="how_to_play">How to Play</string>
+    <string name="detectives_label">Detectives</string>
+    <string name="difficulty_label">Fox Speed</string>
+    <string name="nav_board">Board</string>
+    <string name="nav_suspects">Suspects</string>
+    <string name="nav_clues">Clues</string>
+    <string name="search_clues">Search Clues</string>
+    <string name="reveal_suspects">Reveal Suspects</string>
+    <string name="roll_dice">Roll Dice</string>
+    <string name="reroll_dice">Re-roll</string>
+    <string name="finish_turn">Finish Turn</string>
+    <string name="accuse_fox">Accuse This Fox!</string>
+    <string name="clear_suspect">Rule Out</string>
+    <string name="restore_suspect">Keep Active</string>
+    <string name="slide_to_decode">Slide to Decode</string>
+    <string name="play_again">Play Again</string>
+    <string name="back_to_title">Main Menu</string>
+    <string name="new_game">New Game</string>
+    <string name="case_solved_title">Case Solved!</string>
+    <string name="fox_escaped_title">The Fox Escaped!</string>
+    <string name="wrong_accusation_title">Wrong Fox!</string>
+</resources>

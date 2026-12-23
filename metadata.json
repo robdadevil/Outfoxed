@@ -1,0 +1,6 @@
+{
+  "name": "Outfoxed",
+  "description": "A cozy cooperative deduction board game where detectives gather clues, decode traits, and catch the sneaky fox before it reaches the den.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

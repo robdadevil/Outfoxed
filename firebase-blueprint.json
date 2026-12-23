@@ -1,0 +1,108 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Online Game Room",
+      "description": "Shared Outfoxed multiplayer room (up to 4 players) keyed by a 6-character uppercase room code.",
+      "type": "object",
+      "properties": {
+        "hostId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room host (immutable)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["WAITING", "PLAYING", "FINISHED"],
+          "description": "Lifecycle state of the multiplayer room."
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["EASY", "STANDARD", "HARD"],
+          "description": "Selected fox speed difficulty."
+        },
+        "maxPlayers": {
+          "type": "integer",
+          "description": "Maximum number of detectives allowed (2 to 4)."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (1-4) of member Firebase Auth UIDs for access control and queries."
+        },
+        "players": {
+          "type": "array",
+          "description": "Bounded list (1-4) of player seat maps containing uid, displayName, and seatIndex."
+        },
+        "currentSeatUid": {
+          "type": "string",
+          "description": "UID of the player whose detective currently has the turn."
+        },
+        "gameState": {
+          "type": "object",
+          "description": "Native map holding the authoritative synchronized Outfoxed board state."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp; clients must write FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp; clients must write FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["hostId", "status", "difficulty", "maxPlayers", "memberUids", "players", "currentSeatUid", "createdAt", "updatedAt"]
+    },
+    "RoomAction": {
+      "title": "Player Action Request",
+      "description": "A validated move/action submitted by a room member for the authoritative host to apply.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the player submitting the action."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized member UIDs copied from the parent room to avoid get() lookups on list."
+        },
+        "actionType": {
+          "type": "string",
+          "enum": [
+            "CHOOSE_ACTION",
+            "ROLL_DICE",
+            "MOVE_DETECTIVE",
+            "REVEAL_DECODER",
+            "CLOSE_DECODER",
+            "REVEAL_SUSPECT",
+            "TOGGLE_RULE_OUT",
+            "AUTO_RULE_OUT",
+            "ACCUSE_SUSPECT",
+            "ACKNOWLEDGE_FOX",
+            "FINISH_TURN"
+          ],
+          "description": "Type of Outfoxed turn action requested."
+        },
+        "targetValue": {
+          "type": "string",
+          "description": "Optional action target (e.g., TurnAction name, 'row,col', or suspectId)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp; clients must write FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "memberUids", "actionType", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "Room" },
+      "description": "Online Outfoxed multiplayer rooms keyed by 6-character uppercase room code."
+    },
+    "/rooms/{roomId}/actions/{actionId}": {
+      "schema": { "$ref": "RoomAction" },
+      "description": "Queue of pending player action requests inside a multiplayer room."
+    }
+  }
+}

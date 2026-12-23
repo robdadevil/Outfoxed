@@ -1,0 +1,170 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isMember(data) {
+      return isSignedIn() && data.memberUids is list && request.auth.uid in data.memberUids;
+    }
+
+    function isValidRoom(data) {
+      return data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 &&
+             data.status in ['WAITING', 'PLAYING', 'FINISHED'] &&
+             data.difficulty in ['EASY', 'STANDARD', 'HARD'] &&
+             data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 4 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
+             data.memberUids[0] is string &&
+             data.players is list && data.players.size() >= 1 && data.players.size() <= 4 &&
+             data.players.size() == data.memberUids.size() &&
+             data.players[0] is map &&
+             data.currentSeatUid is string && data.currentSeatUid.size() <= 128 &&
+             (!('gameState' in data) || data.gameState == null || data.gameState is map) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAction(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
+             request.auth.uid in data.memberUids &&
+             data.actionType in [
+               'CHOOSE_ACTION',
+               'ROLL_DICE',
+               'MOVE_DETECTIVE',
+               'REVEAL_DECODER',
+               'CLOSE_DECODER',
+               'REVEAL_SUSPECT',
+               'TOGGLE_RULE_OUT',
+               'AUTO_RULE_OUT',
+               'ACCUSE_SUSPECT',
+               'ACKNOWLEDGE_FOX',
+               'FINISH_TURN'
+             ] &&
+             (!('targetValue' in data) || data.targetValue == null || (data.targetValue is string && data.targetValue.size() <= 64)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /rooms/{roomId} {
+      // Allow members to get their room; allow signed-in users to check a 6-char room code to join if WAITING & open
+      allow get: if isSignedIn() && isValidRoomCode(roomId) && (
+        resource == null ||
+        request.auth.uid in existing().memberUids ||
+        (existing().status == 'WAITING' && existing().memberUids.size() < existing().maxPlayers)
+      );
+
+      // Strictly scoped list query matching client .whereArrayContains("memberUids", uid)
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      // Host creates a new WAITING room with themselves as the sole initial member
+      allow create: if isSignedIn() &&
+                       isValidRoomCode(roomId) &&
+                       incoming().keys().hasAll(['hostId', 'status', 'difficulty', 'maxPlayers', 'memberUids', 'players', 'currentSeatUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['hostId', 'status', 'difficulty', 'maxPlayers', 'memberUids', 'players', 'currentSeatUid', 'gameState', 'createdAt', 'updatedAt']) &&
+                       incoming().hostId == request.auth.uid &&
+                       incoming().status == 'WAITING' &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid &&
+                       incoming().currentSeatUid == request.auth.uid &&
+                       isValidRoom(incoming());
+
+      // Action-based updates with terminal state locking (FINISHED rooms are immutable)
+      allow update: if isSignedIn() &&
+                       isValidRoomCode(roomId) &&
+                       existing().status != 'FINISHED' &&
+                       incoming().hostId == existing().hostId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidRoom(incoming()) && (
+        // Action 1: Another signed-in player joins an open WAITING room (adds only their own UID)
+        (
+          existing().status == 'WAITING' &&
+          incoming().status == 'WAITING' &&
+          !(request.auth.uid in existing().memberUids) &&
+          existing().memberUids.size() < existing().maxPlayers &&
+          incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().memberUids.hasAll(existing().memberUids) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'players', 'updatedAt'])
+        ) ||
+        // Action 2: Non-host member leaves a WAITING room (removes only their own UID)
+        (
+          existing().status == 'WAITING' &&
+          incoming().status == 'WAITING' &&
+          request.auth.uid != existing().hostId &&
+          request.auth.uid in existing().memberUids &&
+          !(request.auth.uid in incoming().memberUids) &&
+          incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+          existing().memberUids.hasAll(incoming().memberUids) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'players', 'updatedAt'])
+        ) ||
+        // Action 3: Host updates lobby settings or starts match (WAITING -> PLAYING)
+        (
+          request.auth.uid == existing().hostId &&
+          existing().status == 'WAITING' &&
+          incoming().status in ['WAITING', 'PLAYING'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'difficulty', 'maxPlayers', 'currentSeatUid', 'gameState', 'updatedAt'])
+        ) ||
+        // Action 4: Host publishes authoritative game state updates during PLAYING (or transitions to FINISHED)
+        (
+          request.auth.uid == existing().hostId &&
+          existing().status == 'PLAYING' &&
+          incoming().status in ['PLAYING', 'FINISHED'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentSeatUid', 'gameState', 'updatedAt'])
+        )
+      );
+
+      // Only the host may delete their room
+      allow delete: if isSignedIn() && isValidRoomCode(roomId) && existing().hostId == request.auth.uid;
+
+      // Action request queue subcollection
+      match /actions/{actionId} {
+        allow get: if isSignedIn() && isValidId(actionId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidRoomCode(roomId) &&
+                         isValidId(actionId) &&
+                         incoming().keys().hasAll(['userId', 'memberUids', 'actionType', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'memberUids', 'actionType', 'targetValue', 'createdAt']) &&
+                         isValidAction(incoming()) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'PLAYING' &&
+                         request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
+                         incoming().memberUids.hasAll(get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids) &&
+                         incoming().memberUids.size() == get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids.size();
+
+        // Actions are immutable once queued
+        allow update: if false;
+
+        // Host deletes processed actions; sender can withdraw their own
+        allow delete: if isSignedIn() && isValidId(actionId) && (
+          existing().userId == request.auth.uid ||
+          (exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+           get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid)
+        );
+      }
+    }
+  }
+}
