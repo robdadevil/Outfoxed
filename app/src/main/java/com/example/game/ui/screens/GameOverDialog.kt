@@ -33,15 +33,24 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material3.Icon
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.game.achievements.AchievementId
 import com.example.game.model.GameOutcome
 import com.example.game.model.GameState
+import com.example.game.ui.components.AchievementBadgeMedallion
 import com.example.game.ui.components.FoxPortrait
 import com.example.game.ui.components.TraitVectorIcon
 import com.example.ui.theme.BrassGold
 import com.example.ui.theme.BrassGoldBright
+import com.example.ui.theme.BrassGoldLight
 import com.example.ui.theme.ClueGreen
 import com.example.ui.theme.ClueRed
 import com.example.ui.theme.EspressoInk
@@ -53,6 +62,8 @@ import com.example.ui.theme.WalnutMuted
 @Composable
 fun GameOverDialog(
     game: GameState,
+    earnedAchievements: List<AchievementId> = emptyList(),
+    onViewAchievements: () -> Unit = {},
     onPlayAgain: () -> Unit,
     onReturnToTitle: () -> Unit,
 ) {
@@ -86,7 +97,9 @@ fun GameOverDialog(
                 .border(2.5.dp, if (won) BrassGoldBright else ClueRed, RoundedCornerShape(24.dp)),
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -188,6 +201,75 @@ fun GameOverDialog(
                     StatChip(label = "Fox", value = "${game.foxPosition}/${game.foxTrackLength}", modifier = Modifier.weight(1f))
                 }
 
+                if (earnedAchievements.isNotEmpty()) {
+                    Surface(
+                        color = BrassGoldLight,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.5.dp, BrassGold, RoundedCornerShape(14.dp)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EmojiEvents,
+                                        contentDescription = null,
+                                        tint = BrassGold,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = if (earnedAchievements.size == 1) "Badge Earned" else "Badges Earned",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = EspressoInk,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Text(
+                                    text = "${earnedAchievements.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = BrassGold,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            earnedAchievements.forEach { badge ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    AchievementBadgeMedallion(
+                                        achievementId = badge,
+                                        unlocked = true,
+                                        size = 34.dp,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = badge.title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = EspressoInk,
+                                        )
+                                        Text(
+                                            text = badge.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = WalnutMuted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Button(
                     onClick = onPlayAgain,
                     modifier = Modifier
@@ -203,15 +285,37 @@ fun GameOverDialog(
                     Text("Play Again", style = MaterialTheme.typography.labelLarge)
                 }
 
-                OutlinedButton(
-                    onClick = onReturnToTitle,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("main_menu_button"),
-                    shape = RoundedCornerShape(14.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Main Menu", color = EspressoInk)
+                    OutlinedButton(
+                        onClick = onViewAchievements,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("gameover_achievements_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEvents,
+                            contentDescription = null,
+                            tint = BrassGold,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Badges", color = EspressoInk)
+                    }
+                    OutlinedButton(
+                        onClick = onReturnToTitle,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("main_menu_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Main Menu", color = EspressoInk)
+                    }
                 }
             }
         }

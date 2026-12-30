@@ -27,13 +27,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +50,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +71,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.game.model.Difficulty
 import com.example.game.multiplayer.GoogleSignInButton
+import com.example.game.multiplayer.MAX_PLAYER_NAME_LENGTH
+import com.example.game.multiplayer.OnlineNameSource
 import com.example.game.multiplayer.PlayMode
 import com.example.game.ui.OutfoxedUiState
 import com.example.ui.theme.BrassGold
@@ -90,6 +98,8 @@ fun MultiplayerLobbyScreen(
     onAuthSuccess: () -> Unit,
     onSignOut: () -> Unit,
     onPlayerNameChange: (String) -> Unit,
+    onRenameWifiPlayer: (String) -> Unit = onPlayerNameChange,
+    onRefreshPlayGamesName: () -> Unit = {},
     onDifficultyChange: (Difficulty) -> Unit,
     onHostRoom: () -> Unit,
     onJoinOnlineCode: (String) -> Unit,
@@ -99,12 +109,16 @@ fun MultiplayerLobbyScreen(
     onStartMatch: () -> Unit,
     onBack: () -> Unit,
     onClearError: () -> Unit,
+    allSoundsMuted: Boolean = false,
+    onToggleMuteAll: () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
 
     var roomCodeInput by remember { mutableStateOf("") }
     var manualIpInput by remember { mutableStateOf("") }
     var localAuthError by remember { mutableStateOf<String?>(null) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameDraft by remember { mutableStateOf("") }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var copiedNotice by remember { mutableStateOf(false) }
@@ -163,16 +177,28 @@ fun MultiplayerLobbyScreen(
                         )
                     }
 
-                    if (isOnline && isSignedIn) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
-                            onClick = onSignOut,
-                            modifier = Modifier.testTag("online_sign_out_button"),
+                            onClick = onToggleMuteAll,
+                            modifier = Modifier.testTag("lobby_mute_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                contentDescription = "Sign out",
-                                tint = ParchmentCream,
+                                imageVector = if (allSoundsMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = if (allSoundsMuted) "Unmute sounds" else "Mute sounds",
+                                tint = if (allSoundsMuted) ParchmentCream.copy(alpha = 0.55f) else BrassGoldBright,
                             )
+                        }
+                        if (isOnline && isSignedIn) {
+                            IconButton(
+                                onClick = onSignOut,
+                                modifier = Modifier.testTag("online_sign_out_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = "Sign out",
+                                    tint = ParchmentCream,
+                                )
+                            }
                         }
                     }
                 }
@@ -351,20 +377,38 @@ fun MultiplayerLobbyScreen(
                                                 color = if (player != null) EspressoInk else WalnutMuted.copy(alpha = 0.65f),
                                             )
                                         }
-                                        if (seat == 0 && player != null) {
-                                            Text(
-                                                text = "HOST",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = FoxRusset,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                        } else if (player != null && seat == uiState.mySeatIndex) {
-                                            Text(
-                                                text = "YOU",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = SlateTeal,
-                                                fontWeight = FontWeight.Bold,
-                                            )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (!isOnline && player != null && seat == uiState.mySeatIndex) {
+                                                IconButton(
+                                                    onClick = {
+                                                        renameDraft = player.displayName
+                                                        showRenameDialog = true
+                                                    },
+                                                    modifier = Modifier.testTag("wifi_lobby_edit_name_button"),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Edit,
+                                                        contentDescription = "Edit your Wi-Fi name",
+                                                        tint = ForestGreen,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (seat == 0 && player != null) {
+                                                Text(
+                                                    text = "HOST",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = FoxRusset,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            } else if (player != null && seat == uiState.mySeatIndex) {
+                                                Text(
+                                                    text = "YOU",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SlateTeal,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -462,24 +506,95 @@ fun MultiplayerLobbyScreen(
                             modifier = Modifier.padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            if (isOnline && !signedInEmail.isNullOrBlank()) {
-                                Text(
-                                    text = "Signed in as $signedInEmail",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = WalnutMuted,
+                            if (isOnline) {
+                                Surface(
+                                    color = ParchmentWarm,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, BrassGold.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                        .testTag("online_player_profile_card"),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.SportsEsports,
+                                                    contentDescription = null,
+                                                    tint = ForestGreen,
+                                                    modifier = Modifier.size(24.dp),
+                                                )
+                                                Column {
+                                                    Text(
+                                                        text = uiState.onlinePlayerName,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        color = EspressoInk,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                    Text(
+                                                        text = if (uiState.onlineNameSource == OnlineNameSource.PLAY_GAMES) {
+                                                            "Google Play Games gamer tag"
+                                                        } else {
+                                                            "Google Account name"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = ForestGreen,
+                                                    )
+                                                }
+                                            }
+                                            if (uiState.isPlayGamesConfigured) {
+                                                IconButton(
+                                                    onClick = onRefreshPlayGamesName,
+                                                    modifier = Modifier.testTag("refresh_play_games_name_button"),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Refresh,
+                                                        contentDescription = "Refresh Play Games name",
+                                                        tint = ForestGreen,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (!signedInEmail.isNullOrBlank()) {
+                                            Text(
+                                                text = "Signed in as $signedInEmail",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = WalnutMuted,
+                                            )
+                                        }
+                                        if (!uiState.isPlayGamesConfigured) {
+                                            Text(
+                                                text = "Uses your Google account name until a Play Games Project ID is linked.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = WalnutMuted.copy(alpha = 0.85f),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = uiState.playerName,
+                                    onValueChange = onPlayerNameChange,
+                                    label = { Text("Detective Name") },
+                                    singleLine = true,
+                                    colors = lobbyTextFieldColors(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("lobby_player_name_input"),
                                 )
                             }
-
-                            OutlinedTextField(
-                                value = uiState.playerName,
-                                onValueChange = onPlayerNameChange,
-                                label = { Text("Detective Name") },
-                                singleLine = true,
-                                colors = lobbyTextFieldColors(),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("lobby_player_name_input"),
-                            )
 
                             Button(
                                 onClick = onHostRoom,
@@ -647,6 +762,48 @@ fun MultiplayerLobbyScreen(
                 }
             }
         }
+    }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = ParchmentCream,
+            title = {
+                Text(
+                    text = "Change Wi-Fi Name",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = EspressoInk,
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it.take(MAX_PLAYER_NAME_LENGTH) },
+                    label = { Text("Detective Name") },
+                    singleLine = true,
+                    colors = lobbyTextFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("wifi_rename_dialog_input"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameWifiPlayer(renameDraft)
+                        showRenameDialog = false
+                    },
+                    modifier = Modifier.testTag("wifi_rename_save_button"),
+                ) {
+                    Text("Save", color = ForestGreen, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancel", color = WalnutMuted)
+                }
+            },
+        )
     }
 }
 

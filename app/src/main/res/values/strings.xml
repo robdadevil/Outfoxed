@@ -23,4 +23,32 @@
     <string name="case_solved_title">Case Solved!</string>
     <string name="fox_escaped_title">The Fox Escaped!</string>
     <string name="wrong_accusation_title">Wrong Fox!</string>
+    <string name="achievements_title">Achievements</string>
+    <string name="achievement_unlocked">Achievement Unlocked!</string>
+    <string name="edit_name">Edit Name</string>
+    <string name="save_name">Save</string>
+    <string name="splash_logo_cd">Outfoxed fox detective medallion</string>
+    <string name="splash_backdrop_cd">Moonlit village square background</string>
+    <string name="splash_loading_step_cards">Shuffling suspect cards…</string>
+    <string name="splash_loading_step_decoder">Polishing the brass clue decoder…</string>
+    <string name="splash_loading_step_audio">Tuning the parlor theme song…</string>
+    <string name="splash_loading_step_tracks">Laying fox tracks across the village…</string>
+    <string name="splash_loading_step_case">Opening the mystery case file…</string>
+    <string name="splash_ready">Case ready!</string>
+    <string name="splash_skip">Tap to skip</string>
+    <string name="fox_alert_channel_name">Fox Escape Alerts</string>
+    <string name="fox_alert_channel_desc">Reminds you when the fox is getting close to escaping or while an investigation is waiting.</string>
+    <string name="fox_alert_title_urgent">The Fox Is Getting Away!</string>
+    <string name="fox_alert_title_background">Don\'t Let the Fox Escape!</string>
+    <string name="fox_alert_title_inactivity">The Fox Is Getting Away!</string>
+    <string name="fox_alert_permission_title">Fox Escape Alerts</string>
+    <string name="fox_alert_permission_body">Allow notifications so we can warn you when the fox is close to escaping, when a match is waiting, or if you haven\'t played in 12 hours.</string>
+    <string name="fox_alert_allow">Allow Alerts</string>
+    <string name="fox_alert_not_now">Not Now</string>
+    <string name="fox_alert_enable_cd">Enable fox escape alerts</string>
+    <string name="fox_alert_disable_cd">Mute fox escape alerts</string>
+    <string name="fox_alert_settings_hint">Notifications are turned off in device settings. Tap Open Settings to enable Fox Escape Alerts.</string>
+    <string name="fox_alert_open_settings">Open Settings</string>
+    <!-- Replace with your Google Play Console Games Services numeric Project ID to enable Play Games gamer tags online. -->
+    <string name="game_services_project_id" translatable="false"></string>
 </resources>

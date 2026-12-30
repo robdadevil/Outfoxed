@@ -93,6 +93,115 @@
         }
       },
       "required": ["userId", "memberUids", "actionType", "createdAt"]
+    },
+    "UserAchievement": {
+      "title": "Player Achievement",
+      "description": "Per-user persistent record for an Outfoxed achievement badge synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning player (immutable)."
+        },
+        "unlocked": {
+          "type": "boolean",
+          "description": "Whether the achievement has been unlocked (monotonic false -> true)."
+        },
+        "timesUnlocked": {
+          "type": "integer",
+          "description": "Number of matches in which this achievement was earned (0 to 100000, monotonic)."
+        },
+        "bestProgress": {
+          "type": "integer",
+          "description": "Best progress recorded for progressive badges such as clues decoded (0 to 12, monotonic)."
+        },
+        "unlockedAtMillis": {
+          "type": "integer",
+          "description": "Client epoch millisecond timestamp of first unlock (0 if still locked)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp; clients must write FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp; clients must write FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "unlocked", "timesUnlocked", "bestProgress", "unlockedAtMillis", "createdAt", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "Leaderboard Entry",
+      "description": "Public, PII-free player statistics powering the live Outfoxed leaderboard (games played, wins, losses, weekly wins, monthly wins).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning player (immutable)."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Sanitized player display name (1 to 24 characters)."
+        },
+        "gamesPlayed": {
+          "type": "integer",
+          "description": "Total completed matches (monotonic, >= wins + losses)."
+        },
+        "wins": {
+          "type": "integer",
+          "description": "Total matches won (monotonic)."
+        },
+        "losses": {
+          "type": "integer",
+          "description": "Total matches lost (monotonic)."
+        },
+        "weeklyWins": {
+          "type": "integer",
+          "description": "Wins earned during weekKey (monotonic within same week, resets on newer UTC week)."
+        },
+        "weekKey": {
+          "type": "string",
+          "description": "UTC ISO week key formatted YYYY-Www (e.g., 2026-W52)."
+        },
+        "monthlyWins": {
+          "type": "integer",
+          "description": "Wins earned during monthKey (monotonic within same month, resets on newer UTC month)."
+        },
+        "monthKey": {
+          "type": "string",
+          "description": "UTC year-month key formatted YYYY-MM (e.g., 2026-12)."
+        },
+        "publicVisible": {
+          "type": "boolean",
+          "description": "Indicates the record participates in the global leaderboard query."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp; clients must write FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp; clients must write FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "gamesPlayed",
+        "wins",
+        "losses",
+        "weeklyWins",
+        "weekKey",
+        "monthlyWins",
+        "monthKey",
+        "publicVisible",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -103,6 +212,14 @@
     "/rooms/{roomId}/actions/{actionId}": {
       "schema": { "$ref": "RoomAction" },
       "description": "Queue of pending player action requests inside a multiplayer room."
+    },
+    "/users/{userId}/achievements/{achievementId}": {
+      "schema": { "$ref": "UserAchievement" },
+      "description": "Private per-user achievement records synced across devices when signed in with Google."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "LeaderboardEntry" },
+      "description": "PII-free live global leaderboard entries written solely by their owning signed-in player."
     }
   }
 }

@@ -3,6 +3,15 @@ package com.example.game.ui
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.game.achievements.AchievementEvaluator
+import com.example.game.achievements.AchievementId
+import com.example.game.achievements.AchievementRepository
+import com.example.game.achievements.AchievementSnapshot
+import com.example.game.leaderboard.LeaderboardCalculator
+import com.example.game.leaderboard.LeaderboardCategory
+import com.example.game.leaderboard.LeaderboardPeriodClock
+import com.example.game.leaderboard.LeaderboardRepository
+import com.example.game.leaderboard.LeaderboardUiState
 import com.example.game.logic.GameEngine
 import com.example.game.model.Difficulty
 import com.example.game.model.GameOutcome
@@ -11,17 +20,24 @@ import com.example.game.model.GridPos
 import com.example.game.model.TurnAction
 import com.example.game.model.TurnPhase
 import com.example.game.multiplayer.ActionType
+import com.example.game.multiplayer.DEFAULT_LOCAL_DETECTIVE_NAMES
 import com.example.game.multiplayer.DiscoveredLanRoom
 import com.example.game.multiplayer.LanEvent
 import com.example.game.multiplayer.LobbyPlayer
+import com.example.game.multiplayer.MAX_PLAYER_NAME_LENGTH
 import com.example.game.multiplayer.OnlineMultiplayerRepository
+import com.example.game.multiplayer.OnlineNameSource
+import com.example.game.multiplayer.OnlineProfileIdentity
 import com.example.game.multiplayer.PlayMode
 import com.example.game.multiplayer.PlayerAction
+import com.example.game.multiplayer.PlayerNameStore
 import com.example.game.multiplayer.WifiLanManager
+import com.example.game.multiplayer.sanitizePlayerName
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,8 +66,17 @@ data class OutfoxedUiState(
     val selectedDifficulty: Difficulty = Difficulty.STANDARD,
     val inspectedSuspectId: String? = null,
     val showHowToPlay: Boolean = false,
-    // Multiplayer lobby & session state
+    val showAchievements: Boolean = false,
+    val achievements: AchievementSnapshot = AchievementSnapshot(),
+    val showLeaderboard: Boolean = false,
+    val leaderboard: LeaderboardUiState = LeaderboardUiState(),
+    // Player naming & profile state
+    val localPlayerNames: List<String> = DEFAULT_LOCAL_DETECTIVE_NAMES,
     val playerName: String = "",
+    val onlinePlayerName: String = "Detective",
+    val onlineNameSource: OnlineNameSource = OnlineNameSource.DEFAULT,
+    val isPlayGamesConfigured: Boolean = false,
+    // Multiplayer lobby & session state
     val roomCode: String = "",
     val lanHostAddress: String = "",
     val isInLobby: Boolean = false,
@@ -77,10 +102,18 @@ data class OutfoxedUiState(
 class GameViewModel(
     appContext: Context,
     private val onlineRepository: OnlineMultiplayerRepository,
+    private val achievementRepository: AchievementRepository,
+    private val leaderboardRepository: LeaderboardRepository,
     private val engine: GameEngine = GameEngine(),
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(OutfoxedUiState())
+    private val nameStore = PlayerNameStore(appContext)
+    private val _uiState = MutableStateFlow(
+        OutfoxedUiState(
+            localPlayerNames = nameStore.loadLocalNames(),
+            playerName = nameStore.loadWifiName(),
+        )
+    )
     val uiState: StateFlow<OutfoxedUiState> = _uiState.asStateFlow()
 
     private val lanManager = WifiLanManager(
@@ -92,13 +125,263 @@ class GameViewModel(
     private var onlineRoomJob: Job? = null
     private var onlineActionsJob: Job? = null
     private var lanDiscoveryJob: Job? = null
+    private var achievementToastJob: Job? = null
+    private var leaderboardJob: Job? = null
     private val processedActionIds = mutableSetOf<String>()
+    private val awardedInCurrentMatch = mutableSetOf<AchievementId>()
+    private val toastQueue = ArrayDeque<AchievementId>()
+    private var lastMatchCulpritId: String = ""
+    private var recordedOutcomeCulpritId: String = ""
 
     init {
         lanDiscoveryJob = viewModelScope.launch {
             lanManager.discoveredRooms.collect { rooms ->
                 _uiState.update { it.copy(discoveredLanRooms = rooms) }
             }
+        }
+        viewModelScope.launch {
+            achievementRepository.records.collect { records ->
+                _uiState.update { current ->
+                    current.copy(achievements = current.achievements.copy(records = records))
+                }
+            }
+        }
+        viewModelScope.launch {
+            leaderboardRepository.localStats.collect { stats ->
+                _uiState.update { current ->
+                    current.copy(
+                        leaderboard = current.leaderboard.copy(
+                            localStats = stats,
+                            currentWeekKey = LeaderboardPeriodClock.utcWeekKey(),
+                            currentMonthKey = LeaderboardPeriodClock.utcMonthKey(),
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncAchievementsWithCloud() {
+        viewModelScope.launch {
+            achievementRepository.syncWithCloud()
+        }
+    }
+
+    private fun resetMatchAchievements(culpritId: String = "") {
+        awardedInCurrentMatch.clear()
+        lastMatchCulpritId = culpritId
+        recordedOutcomeCulpritId = ""
+        _uiState.update { current ->
+            current.copy(achievements = current.achievements.copy(newlyUnlockedThisMatch = emptyList()))
+        }
+    }
+
+    fun resolveLeaderboardDisplayName(userId: String = Firebase.auth.currentUser?.uid.orEmpty()): String {
+        val current = _uiState.value
+        return LeaderboardCalculator.resolvePublicLeaderboardName(
+            nameSource = current.onlineNameSource,
+            onlinePlayerName = current.onlinePlayerName,
+            userId = userId,
+        )
+    }
+
+    private fun evaluateAchievementsForGame(state: GameState) {
+        if (!state.isStarted) return
+        if (state.culpritId.isNotBlank() && state.culpritId != lastMatchCulpritId) {
+            resetMatchAchievements(state.culpritId)
+        }
+
+        if (state.outcome != GameOutcome.ONGOING && state.culpritId.isNotBlank() &&
+            recordedOutcomeCulpritId != state.culpritId
+        ) {
+            recordedOutcomeCulpritId = state.culpritId
+            val won = state.outcome == GameOutcome.WON
+            val displayName = resolveLeaderboardDisplayName()
+            viewModelScope.launch {
+                leaderboardRepository.recordMatchResult(won = won, displayName = displayName)
+            }
+        }
+
+        val decoded = state.decodedCount
+        if (decoded > 0) {
+            viewModelScope.launch {
+                achievementRepository.updateBestProgress(AchievementId.ALL_CLUES_FOUND, decoded)
+            }
+        }
+
+        val newlyEarned = AchievementEvaluator.evaluate(state)
+            .filter { awardedInCurrentMatch.add(it) }
+        if (newlyEarned.isEmpty()) return
+
+        _uiState.update { current ->
+            val combined = (current.achievements.newlyUnlockedThisMatch + newlyEarned).distinct()
+            current.copy(
+                achievements = current.achievements.copy(newlyUnlockedThisMatch = combined)
+            )
+        }
+
+        viewModelScope.launch {
+            newlyEarned.forEach { id ->
+                val progress = if (id == AchievementId.ALL_CLUES_FOUND) state.decodedCount else (id.targetProgress ?: 0)
+                val (_, firstTime) = achievementRepository.recordUnlock(id, progress = progress)
+                if (firstTime) {
+                    enqueueAchievementToast(id)
+                }
+            }
+        }
+    }
+
+    private fun enqueueAchievementToast(id: AchievementId) {
+        toastQueue.addLast(id)
+        if (achievementToastJob?.isActive != true) {
+            achievementToastJob = viewModelScope.launch {
+                while (toastQueue.isNotEmpty()) {
+                    val next = toastQueue.removeFirst()
+                    _uiState.update { current ->
+                        current.copy(achievements = current.achievements.copy(activeToast = next))
+                    }
+                    delay(3500L)
+                    _uiState.update { current ->
+                        if (current.achievements.activeToast == next) {
+                            current.copy(achievements = current.achievements.copy(activeToast = null))
+                        } else current
+                    }
+                    delay(200L)
+                }
+            }
+        }
+    }
+
+    fun dismissAchievementToast() {
+        toastQueue.clear()
+        achievementToastJob?.cancel()
+        _uiState.update { current ->
+            current.copy(achievements = current.achievements.copy(activeToast = null))
+        }
+    }
+
+    fun toggleAchievements(show: Boolean) {
+        _uiState.update { it.copy(showAchievements = show) }
+    }
+
+    fun toggleLeaderboard(show: Boolean) {
+        _uiState.update { current ->
+            current.copy(
+                showLeaderboard = show,
+                leaderboard = current.leaderboard.copy(
+                    currentWeekKey = LeaderboardPeriodClock.utcWeekKey(),
+                    currentMonthKey = LeaderboardPeriodClock.utcMonthKey(),
+                    errorMessage = if (show) null else current.leaderboard.errorMessage,
+                ),
+            )
+        }
+        if (show) {
+            syncLeaderboardWithCloud()
+            startLeaderboardObserver()
+        } else {
+            stopLeaderboardObserver()
+        }
+    }
+
+    fun selectLeaderboardCategory(category: LeaderboardCategory) {
+        _uiState.update { current ->
+            current.copy(
+                leaderboard = current.leaderboard.copy(
+                    selectedCategory = category,
+                    currentWeekKey = LeaderboardPeriodClock.utcWeekKey(),
+                    currentMonthKey = LeaderboardPeriodClock.utcMonthKey(),
+                ),
+            )
+        }
+    }
+
+    fun syncLeaderboardWithCloud() {
+        val displayName = resolveLeaderboardDisplayName()
+        viewModelScope.launch {
+            leaderboardRepository.syncWithCloud(displayName)
+        }
+    }
+
+    fun refreshLeaderboard() {
+        syncLeaderboardWithCloud()
+        startLeaderboardObserver()
+    }
+
+    private fun startLeaderboardObserver() {
+        leaderboardJob?.cancel()
+        if (Firebase.auth.currentUser == null) {
+            _uiState.update { current ->
+                current.copy(
+                    leaderboard = current.leaderboard.copy(
+                        isLoading = false,
+                        isLiveConnected = false,
+                        entries = emptyList(),
+                        errorMessage = null,
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update { current ->
+            current.copy(
+                leaderboard = current.leaderboard.copy(
+                    isLoading = true,
+                    errorMessage = null,
+                )
+            )
+        }
+        leaderboardJob = viewModelScope.launch {
+            leaderboardRepository.observeLeaderboard()
+                .catch { error ->
+                    if (error is CancellationException && error.cause == null) throw error
+                    _uiState.update { current ->
+                        current.copy(
+                            leaderboard = current.leaderboard.copy(
+                                isLoading = false,
+                                isLiveConnected = false,
+                                errorMessage = "Unable to sync live leaderboard. Please try again.",
+                            )
+                        )
+                    }
+                }
+                .collect { entries ->
+                    _uiState.update { current ->
+                        current.copy(
+                            leaderboard = current.leaderboard.copy(
+                                entries = entries,
+                                isLoading = false,
+                                isLiveConnected = true,
+                                errorMessage = null,
+                                currentWeekKey = LeaderboardPeriodClock.utcWeekKey(),
+                                currentMonthKey = LeaderboardPeriodClock.utcMonthKey(),
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    fun stopLeaderboardObserver() {
+        leaderboardJob?.cancel()
+        leaderboardJob = null
+        _uiState.update { current ->
+            current.copy(
+                leaderboard = current.leaderboard.copy(
+                    isLoading = false,
+                    isLiveConnected = false,
+                )
+            )
+        }
+    }
+
+    fun setLeaderboardError(message: String) {
+        _uiState.update { current ->
+            current.copy(
+                leaderboard = current.leaderboard.copy(
+                    isLoading = false,
+                    errorMessage = message,
+                )
+            )
         }
     }
 
@@ -112,7 +395,45 @@ class GameViewModel(
     }
 
     fun setPlayerName(name: String) {
-        _uiState.update { it.copy(playerName = name.take(20), errorMessage = null) }
+        val cleaned = name.replace(Regex("[\\r\\n\\t]+"), " ").take(MAX_PLAYER_NAME_LENGTH)
+        nameStore.saveWifiName(cleaned)
+        _uiState.update { it.copy(playerName = cleaned, errorMessage = null) }
+    }
+
+    fun setLocalPlayerName(seatIndex: Int, name: String) {
+        if (seatIndex !in 0 until 4) return
+        val cleaned = name.replace(Regex("[\\r\\n\\t]+"), " ").take(MAX_PLAYER_NAME_LENGTH)
+        val updatedList = _uiState.value.localPlayerNames.toMutableList().apply {
+            while (size < 4) add(DEFAULT_LOCAL_DETECTIVE_NAMES.getOrElse(size) { "Detective ${size + 1}" })
+            this[seatIndex] = cleaned
+        }
+        nameStore.saveLocalName(seatIndex, cleaned)
+        _uiState.update { it.copy(localPlayerNames = updatedList) }
+    }
+
+    fun renameWifiPlayer(rawName: String) {
+        val safeName = sanitizePlayerName(
+            rawName,
+            fallback = if (_uiState.value.isHost) "Host" else "Detective",
+        )
+        nameStore.saveWifiName(safeName)
+        _uiState.update { it.copy(playerName = safeName, errorMessage = null) }
+        if (_uiState.value.playMode == PlayMode.WIFI_LAN && _uiState.value.isInLobby) {
+            lanManager.updateMyName(safeName)
+        }
+    }
+
+    fun updateOnlineIdentity(identity: OnlineProfileIdentity) {
+        _uiState.update {
+            it.copy(
+                onlinePlayerName = sanitizePlayerName(identity.displayName, fallback = "Detective"),
+                onlineNameSource = identity.source,
+                isPlayGamesConfigured = identity.isPlayGamesConfigured,
+            )
+        }
+        if (Firebase.auth.currentUser != null) {
+            syncLeaderboardWithCloud()
+        }
     }
 
     fun setPlayerCount(count: Int) {
@@ -134,14 +455,15 @@ class GameViewModel(
         }
     }
 
-    fun openLobby(mode: PlayMode, defaultDisplayName: String = "") {
+    fun openLobby(mode: PlayMode) {
         leaveMultiplayerSession(goHome = false)
-        val initialName = _uiState.value.playerName.ifBlank { defaultDisplayName.take(20) }
         _uiState.update {
             it.copy(
                 playMode = mode,
                 screen = ScreenDestination.LOBBY,
-                playerName = initialName,
+                playerName = if (mode == PlayMode.WIFI_LAN) {
+                    it.playerName.ifBlank { nameStore.loadWifiName() }
+                } else it.playerName,
                 isInLobby = false,
                 isHost = false,
                 roomCode = "",
@@ -170,10 +492,23 @@ class GameViewModel(
     fun startLocalGame() {
         leaveMultiplayerSession(goHome = false)
         val current = _uiState.value
-        val newGame = engine.startNewGame(
+        val rawGame = engine.startNewGame(
             playerCount = current.selectedPlayerCount,
             difficulty = current.selectedDifficulty,
         )
+        val renamedDetectives = rawGame.detectives.mapIndexed { idx, det ->
+            val custom = sanitizePlayerName(
+                current.localPlayerNames.getOrElse(idx) { det.name },
+                fallback = det.name,
+            )
+            det.copy(name = custom)
+        }
+        val firstName = renamedDetectives.firstOrNull()?.name ?: "Detective"
+        val newGame = rawGame.copy(
+            detectives = renamedDetectives,
+            statusBanner = "$firstName's turn — Search Clues or Reveal Suspects.",
+        )
+        resetMatchAchievements(newGame.culpritId)
         _uiState.update {
             it.copy(
                 playMode = PlayMode.LOCAL,
@@ -190,9 +525,11 @@ class GameViewModel(
 
     fun hostWifiRoom() {
         val current = _uiState.value
-        val name = current.playerName.ifBlank { "Host" }
+        val name = sanitizePlayerName(current.playerName, fallback = "Host")
+        nameStore.saveWifiName(name)
         _uiState.update {
             it.copy(
+                playerName = name,
                 isHost = true,
                 isInLobby = true,
                 mySeatIndex = 0,
@@ -203,8 +540,9 @@ class GameViewModel(
     }
 
     fun joinWifiRoom(host: String, port: Int) {
-        val name = _uiState.value.playerName.ifBlank { "Detective" }
-        _uiState.update { it.copy(isBusy = true, isHost = false, errorMessage = null) }
+        val name = sanitizePlayerName(_uiState.value.playerName, fallback = "Detective")
+        nameStore.saveWifiName(name)
+        _uiState.update { it.copy(playerName = name, isBusy = true, isHost = false, errorMessage = null) }
         lanManager.joinRoom(host, port, name)
     }
 
@@ -227,7 +565,7 @@ class GameViewModel(
 
     fun hostOnlineRoom() {
         val current = _uiState.value
-        val name = current.playerName.ifBlank { "Host" }
+        val name = sanitizePlayerName(current.onlinePlayerName, fallback = "Detective")
         _uiState.update { it.copy(isBusy = true, errorMessage = null) }
         viewModelScope.launch {
             onlineRepository.createRoom(name, current.selectedDifficulty, maxPlayers = 4)
@@ -255,7 +593,7 @@ class GameViewModel(
     }
 
     fun joinOnlineRoom(code: String) {
-        val name = _uiState.value.playerName.ifBlank { "Detective" }
+        val name = sanitizePlayerName(_uiState.value.onlinePlayerName, fallback = "Detective")
         _uiState.update { it.copy(isBusy = true, errorMessage = null) }
         viewModelScope.launch {
             onlineRepository.joinRoom(code, name)
@@ -335,6 +673,9 @@ class GameViewModel(
                             selectedTab = autoSwitchTab,
                         )
                     }
+                    if (remoteGame != null) {
+                        evaluateAchievementsForGame(remoteGame)
+                    }
                 }
         }
 
@@ -381,6 +722,7 @@ class GameViewModel(
             statusBanner = "$firstName's turn — Search Clues or Reveal Suspects.",
         )
 
+        resetMatchAchievements(game.culpritId)
         when (current.playMode) {
             PlayMode.WIFI_LAN -> {
                 lanManager.stopDiscovery()
@@ -447,6 +789,7 @@ class GameViewModel(
                 val updated = applyActionToState(current.game, action)
                 val nextTab = autoTabFor(current.game, updated, current.selectedTab)
                 _uiState.update { it.copy(game = updated, selectedTab = nextTab) }
+                evaluateAchievementsForGame(updated)
             }
             PlayMode.WIFI_LAN -> {
                 if (current.isHost) {
@@ -493,6 +836,7 @@ class GameViewModel(
             current.selectedTab
         }
         _uiState.update { it.copy(game = updated, selectedTab = nextTab) }
+        evaluateAchievementsForGame(updated)
 
         if (current.playMode == PlayMode.WIFI_LAN) {
             lanManager.broadcastGameState(updated)
@@ -581,6 +925,7 @@ class GameViewModel(
                         selectedTab = autoTab,
                     )
                 }
+                evaluateAchievementsForGame(event.state)
             }
             is LanEvent.ActionReceived -> processHostAction(event.action)
             is LanEvent.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = event.message) }
@@ -662,7 +1007,7 @@ class GameViewModel(
             }
             PlayMode.ONLINE -> {
                 // Finished online rooms are locked; return to lobby to start a fresh room code
-                openLobby(PlayMode.ONLINE, current.playerName)
+                openLobby(PlayMode.ONLINE)
             }
         }
     }
@@ -716,6 +1061,8 @@ class GameViewModel(
         lanDiscoveryJob?.cancel()
         onlineRoomJob?.cancel()
         onlineActionsJob?.cancel()
+        achievementToastJob?.cancel()
+        leaderboardJob?.cancel()
         lanManager.stopAll()
     }
 }

@@ -166,5 +166,112 @@ service cloud.firestore {
         );
       }
     }
+
+    function isValidAchievementId(achievementId) {
+      return achievementId in [
+        'OUTFOXED_THE_FOX',
+        'OUTFOXED_BY_FOX',
+        'ALL_CLUES_FOUND',
+        'SUSPECTS_RULED_OUT',
+        'NO_CLUES_VICTORY'
+      ];
+    }
+
+    function isValidAchievement(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.unlocked is bool &&
+             data.timesUnlocked is int && data.timesUnlocked >= 0 && data.timesUnlocked <= 100000 &&
+             data.bestProgress is int && data.bestProgress >= 0 && data.bestProgress <= 12 &&
+             data.unlockedAtMillis is int && data.unlockedAtMillis >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/achievements/{achievementId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidAchievementId(achievementId) &&
+                       incoming().keys().hasAll(['userId', 'unlocked', 'timesUnlocked', 'bestProgress', 'unlockedAtMillis', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'unlocked', 'timesUnlocked', 'bestProgress', 'unlockedAtMillis', 'createdAt', 'updatedAt']) &&
+                       isValidAchievement(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidAchievementId(achievementId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['unlocked', 'timesUnlocked', 'bestProgress', 'unlockedAtMillis', 'updatedAt']) &&
+                       isValidAchievement(incoming(), userId) &&
+                       (!existing().unlocked || incoming().unlocked) &&
+                       incoming().timesUnlocked >= existing().timesUnlocked &&
+                       incoming().bestProgress >= existing().bestProgress;
+
+      allow delete: if false;
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 24 &&
+             data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 1000000 &&
+             data.wins is int && data.wins >= 0 && data.wins <= 1000000 &&
+             data.losses is int && data.losses >= 0 && data.losses <= 1000000 &&
+             data.gamesPlayed >= data.wins + data.losses &&
+             data.weeklyWins is int && data.weeklyWins >= 0 && data.weeklyWins <= 1000000 && data.weeklyWins <= data.wins &&
+             data.weekKey is string && data.weekKey.size() == 8 && data.weekKey.matches('^[0-9]{4}-W[0-9]{2}$') &&
+             data.monthlyWins is int && data.monthlyWins >= 0 && data.monthlyWins <= 1000000 && data.monthlyWins <= data.wins &&
+             data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+             data.publicVisible is bool && data.publicVisible == true &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /leaderboard/{userId} {
+      // PII-free public leaderboard entries: only signed-in users can read/list entries marked publicVisible == true
+      allow get: if isSignedIn() && isValidId(userId) && (
+        resource == null ||
+        request.auth.uid == userId ||
+        existing().publicVisible == true
+      );
+
+      allow list: if isSignedIn() && existing().publicVisible == true;
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'gamesPlayed', 'wins', 'losses',
+                         'weeklyWins', 'weekKey', 'monthlyWins', 'monthKey',
+                         'publicVisible', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'gamesPlayed', 'wins', 'losses',
+                         'weeklyWins', 'weekKey', 'monthlyWins', 'monthKey',
+                         'publicVisible', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidLeaderboardEntry(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(userId) &&
+                       isValidLeaderboardEntry(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'gamesPlayed', 'wins', 'losses',
+                         'weeklyWins', 'weekKey', 'monthlyWins', 'monthKey',
+                         'publicVisible', 'updatedAt'
+                       ]) &&
+                       incoming().gamesPlayed >= existing().gamesPlayed &&
+                       incoming().wins >= existing().wins &&
+                       incoming().losses >= existing().losses &&
+                       incoming().weekKey >= existing().weekKey &&
+                       incoming().monthKey >= existing().monthKey &&
+                       (incoming().weekKey > existing().weekKey || incoming().weeklyWins >= existing().weeklyWins) &&
+                       (incoming().monthKey > existing().monthKey || incoming().monthlyWins >= existing().monthlyWins);
+
+      allow delete: if false;
+    }
   }
 }

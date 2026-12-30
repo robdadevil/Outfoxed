@@ -185,3 +185,187 @@ test("Host starts match, peer submits action, host publishes FINISHED which lock
     })
   );
 });
+
+test("User achievements enforce owner isolation, valid IDs, and monotonic updates", async () => {
+  const aliceDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(PEER_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const created = new Date(Date.now() - 5000);
+  const achRef = aliceDb.collection("users").doc(HOST_UID).collection("achievements").doc("OUTFOXED_THE_FOX");
+
+  // Unauthenticated and cross-user reads/writes denied
+  await assertFails(unauthDb.collection("users").doc(HOST_UID).collection("achievements").doc("OUTFOXED_THE_FOX").get());
+  await assertFails(bobDb.collection("users").doc(HOST_UID).collection("achievements").doc("OUTFOXED_THE_FOX").get());
+  await assertFails(bobDb.collection("users").doc(HOST_UID).collection("achievements").get());
+
+  // Invalid achievement ID rejected
+  await assertFails(
+    aliceDb.collection("users").doc(HOST_UID).collection("achievements").doc("FAKE_BADGE").set({
+      userId: HOST_UID,
+      unlocked: true,
+      timesUnlocked: 1,
+      bestProgress: 0,
+      unlockedAtMillis: Date.now() - 5000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Valid create succeeds
+  await assertSucceeds(
+    achRef.set({
+      userId: HOST_UID,
+      unlocked: true,
+      timesUnlocked: 1,
+      bestProgress: 0,
+      unlockedAtMillis: Date.now() - 5000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Owner can read/list own achievements
+  await assertSucceeds(aliceDb.collection("users").doc(HOST_UID).collection("achievements").get());
+
+  // Monotonic update succeeds
+  await assertSucceeds(
+    achRef.update({
+      unlocked: true,
+      timesUnlocked: 2,
+      bestProgress: 0,
+      unlockedAtMillis: Date.now() - 5000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reverting unlocked or decrementing timesUnlocked fails
+  await assertFails(
+    achRef.update({
+      unlocked: false,
+      timesUnlocked: 2,
+      bestProgress: 0,
+      unlockedAtMillis: Date.now() - 5000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    achRef.update({
+      unlocked: true,
+      timesUnlocked: 1,
+      bestProgress: 0,
+      unlockedAtMillis: Date.now() - 5000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Delete denied
+  await assertFails(achRef.delete());
+});
+
+test("Leaderboard enforces owner writes, monotonic stats, period rollover, and filtered list queries", async () => {
+  const aliceDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(PEER_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const created = new Date(Date.now() - 10000);
+  const aliceRef = aliceDb.collection("leaderboard").doc(HOST_UID);
+
+  const validEntry = (uid, overrides = {}) => ({
+    userId: uid,
+    displayName: "Inspector Alice",
+    gamesPlayed: 5,
+    wins: 3,
+    losses: 2,
+    weeklyWins: 2,
+    weekKey: "2026-W52",
+    monthlyWins: 3,
+    monthKey: "2026-12",
+    publicVisible: true,
+    createdAt: created,
+    updatedAt: created,
+    ...overrides,
+  });
+
+  // Unauthenticated read/list/write denied
+  await assertFails(unauthDb.collection("leaderboard").doc(HOST_UID).get());
+  await assertFails(unauthDb.collection("leaderboard").where("publicVisible", "==", true).get());
+  await assertFails(unauthDb.collection("leaderboard").doc(HOST_UID).set(validEntry(HOST_UID)));
+
+  // Reject ghost fields, PII fields, invalid week/month keys, or impossible win totals
+  await assertFails(aliceRef.set(validEntry(HOST_UID, { email: "alice@example.com" })));
+  await assertFails(aliceRef.set(validEntry(HOST_UID, { weekKey: "2026-52" })));
+  await assertFails(aliceRef.set(validEntry(HOST_UID, { gamesPlayed: 2, wins: 3, losses: 2 })));
+  await assertFails(aliceRef.set(validEntry(HOST_UID, { weeklyWins: 4, wins: 3 })));
+  await assertFails(aliceRef.set(validEntry(HOST_UID, { publicVisible: false })));
+
+  // Cross-user create denied
+  await assertFails(bobDb.collection("leaderboard").doc(HOST_UID).set(validEntry(HOST_UID)));
+
+  // Valid owner create succeeds
+  await assertSucceeds(aliceRef.set(validEntry(HOST_UID)));
+
+  // Filtered query matching Kotlin repository succeeds; unfiltered list fails
+  await assertSucceeds(bobDb.collection("leaderboard").where("publicVisible", "==", true).get());
+  await assertFails(bobDb.collection("leaderboard").get());
+
+  // Cross-user update and delete denied
+  await assertFails(
+    bobDb.collection("leaderboard").doc(HOST_UID).update({
+      wins: 99,
+      gamesPlayed: 101,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(aliceRef.delete());
+
+  // Same-week monotonic update succeeds
+  await assertSucceeds(
+    aliceRef.update({
+      displayName: "Detective Alice",
+      gamesPlayed: 6,
+      wins: 4,
+      losses: 2,
+      weeklyWins: 3,
+      weekKey: "2026-W52",
+      monthlyWins: 4,
+      monthKey: "2026-12",
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Decrementing wins or weeklyWins within same week fails
+  await assertFails(
+    aliceRef.update({
+      wins: 3,
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+  await assertFails(
+    aliceRef.update({
+      weeklyWins: 1,
+      weekKey: "2026-W52",
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // Advancing to a newer UTC week/month allows resetting weeklyWins/monthlyWins
+  await assertSucceeds(
+    aliceRef.update({
+      gamesPlayed: 7,
+      wins: 5,
+      losses: 2,
+      weeklyWins: 1,
+      weekKey: "2027-W01",
+      monthlyWins: 1,
+      monthKey: "2027-01",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Regressing period key fails
+  await assertFails(
+    aliceRef.update({
+      weekKey: "2026-W52",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});

@@ -1,7 +1,12 @@
 package com.example.game.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,15 +26,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MusicOff
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,11 +56,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,31 +71,46 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.game.achievements.AchievementRepository
+import com.example.game.audio.SoundEffect
+import com.example.game.audio.SoundManager
+import com.example.game.leaderboard.LeaderboardRepository
 import com.example.game.model.ClueStatus
+import com.example.game.notifications.FoxReminderNotifier
 import com.example.game.model.GameOutcome
+import com.example.game.model.GameState
 import com.example.game.model.TurnPhase
 import com.example.game.multiplayer.OnlineMultiplayerRepository
+import com.example.game.multiplayer.PlayGamesNameProvider
 import com.example.game.multiplayer.PlayMode
 import com.example.game.multiplayer.attemptAutoSignIn
 import com.example.game.multiplayer.authStateFlow
 import com.example.game.multiplayer.signOutGoogle
+import com.example.game.ui.components.AchievementUnlockBanner
+import com.example.game.ui.components.AchievementsDialog
 import com.example.game.ui.components.ClueDecoderDialog
 import com.example.game.ui.components.FoxTrackBar
 import com.example.game.ui.components.HowToPlayDialog
+import com.example.game.ui.components.LeaderboardDialog
 import com.example.game.ui.components.SuspectDetailDialog
 import com.example.game.ui.screens.BoardScreen
 import com.example.game.ui.screens.CluesScreen
 import com.example.game.ui.screens.GameOverDialog
 import com.example.game.ui.screens.MultiplayerLobbyScreen
+import com.example.game.ui.screens.SplashLoadingScreen
 import com.example.game.ui.screens.SuspectsScreen
 import com.example.game.ui.screens.TitleScreen
 import com.example.ui.theme.BrassGoldBright
@@ -92,11 +124,85 @@ import com.example.ui.theme.WalnutMuted
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun OutfoxedApp() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val soundManager = remember(context) { SoundManager(context) }
+    val audioSettings by soundManager.settings.collectAsStateWithLifecycle()
+    val isAudioReady by soundManager.isReady.collectAsStateWithLifecycle()
+    val foxNotifier = remember(context) { FoxReminderNotifier(context) }
+    val foxAlertState by foxNotifier.state.collectAsStateWithLifecycle()
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+    var showNotificationPrompt by remember { mutableStateOf(false) }
+    var showNotificationSettingsHint by remember { mutableStateOf(false) }
+    var latestGameForLifecycle by remember { mutableStateOf(GameState()) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        foxNotifier.markPrompted()
+        foxNotifier.refreshPermissionState()
+        if (granted) {
+            foxNotifier.setAlertsEnabled(true)
+        } else {
+            showNotificationSettingsHint = true
+        }
+    }
+
+    val requestOrToggleFoxAlerts = {
+        foxNotifier.refreshPermissionState()
+        val hasPermission = FoxReminderNotifier.hasPostNotificationPermission(context)
+        when {
+            hasPermission -> {
+                foxNotifier.setAlertsEnabled(!foxNotifier.state.value.alertsEnabled)
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !foxNotifier.state.value.hasPromptedOnce -> {
+                showNotificationPrompt = true
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                showNotificationSettingsHint = true
+            }
+            else -> {
+                showNotificationSettingsHint = true
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, soundManager, foxNotifier) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    soundManager.onForegroundChanged(true)
+                    foxNotifier.refreshPermissionState()
+                    foxNotifier.recordActivity()
+                    foxNotifier.dismissActiveAlerts()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    soundManager.onForegroundChanged(false)
+                    val g = latestGameForLifecycle
+                    foxNotifier.scheduleBackgroundReminderIfNeeded(
+                        isStarted = g.isStarted,
+                        outcome = g.outcome,
+                        foxPosition = g.foxPosition,
+                        foxTrackLength = g.foxTrackLength,
+                    )
+                    foxNotifier.scheduleInactivityReminder()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            soundManager.release()
+        }
+    }
+
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val auth = remember { Firebase.auth }
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
@@ -126,6 +232,8 @@ fun OutfoxedApp() {
                 GameViewModel(
                     appContext = app,
                     onlineRepository = OnlineMultiplayerRepository(db = db, auth = auth),
+                    achievementRepository = AchievementRepository(appContext = app, db = db, auth = auth),
+                    leaderboardRepository = LeaderboardRepository(appContext = app, db = db, auth = auth),
                 )
             }
         },
@@ -134,24 +242,185 @@ fun OutfoxedApp() {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val game = uiState.game
     var showLeaveConfirm by remember { mutableStateOf(false) }
+    var showAudioMenu by remember { mutableStateOf(false) }
+    var previousGame by remember { mutableStateOf<GameState?>(null) }
 
-    when (uiState.screen) {
+    // Play tactile sound effects and fox escape reminders on game state transitions across all modes
+    LaunchedEffect(game) {
+        latestGameForLifecycle = game
+        val prev = previousGame
+        previousGame = game
+        if (!game.isStarted) {
+            foxNotifier.dismissActiveAlerts()
+            return@LaunchedEffect
+        }
+
+        // First match started: gently offer Fox Escape Alerts permission once on Android 13+
+        if (prev?.isStarted != true &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !FoxReminderNotifier.hasPostNotificationPermission(context) &&
+            !foxAlertState.hasPromptedOnce
+        ) {
+            showNotificationPrompt = true
+        }
+
+        if (prev == null || prev.culpritId != game.culpritId) {
+            foxNotifier.resetTrackingForNewMatch(game.culpritId)
+        }
+
+        if (game.outcome != GameOutcome.ONGOING) {
+            foxNotifier.dismissActiveAlerts()
+        } else if (prev != null && game.foxPosition > prev.foxPosition) {
+            foxNotifier.maybeNotifyFoxGettingClose(
+                culpritId = game.culpritId,
+                foxPosition = game.foxPosition,
+                foxTrackLength = game.foxTrackLength,
+                outcome = game.outcome,
+            )
+        }
+
+        if (prev == null) return@LaunchedEffect
+
+        if (game.outcome != prev.outcome && game.outcome != GameOutcome.ONGOING) {
+            if (game.outcome == GameOutcome.WON) {
+                soundManager.playSfx(SoundEffect.GAME_WIN)
+            } else {
+                soundManager.playSfx(SoundEffect.GAME_LOSE)
+            }
+            return@LaunchedEffect
+        }
+
+        val rolledNow = game.rollSerial != prev.rollSerial && game.rollSerial > 0
+        if (rolledNow) {
+            soundManager.playSfx(SoundEffect.DICE_ROLL)
+            if (game.phase == TurnPhase.MOVING_DETECTIVE || game.phase == TurnPhase.REVEALING_SUSPECTS) {
+                delay(240L)
+                soundManager.playSfx(SoundEffect.DICE_MATCH)
+            } else if (game.foxPosition > prev.foxPosition) {
+                delay(240L)
+                soundManager.playSfx(SoundEffect.FOX_ADVANCE)
+            }
+            return@LaunchedEffect
+        }
+
+        if (game.decoderRevealed && !prev.decoderRevealed) {
+            val trait = game.activeDecoderTrait
+            val matched = trait != null && game.decodedTraits[trait] == ClueStatus.PRESENT
+            soundManager.playSfx(if (matched) SoundEffect.DECODER_MATCH else SoundEffect.DECODER_MISS)
+        } else if (game.phase == TurnPhase.DECODING_CLUE && prev.phase != TurnPhase.DECODING_CLUE) {
+            soundManager.playSfx(SoundEffect.CLUE_PICKUP)
+        } else if (game.detectives.map { it.position } != prev.detectives.map { it.position } &&
+            prev.isStarted && prev.culpritId == game.culpritId
+        ) {
+            soundManager.playSfx(SoundEffect.PAWN_STEP)
+        } else if (game.revealedSuspectCount > prev.revealedSuspectCount && prev.culpritId == game.culpritId) {
+            soundManager.playSfx(SoundEffect.SUSPECT_FLIP)
+        } else if (game.suspects.count { it.isRuledOut } > prev.suspects.count { it.isRuledOut } &&
+            prev.culpritId == game.culpritId
+        ) {
+            soundManager.playSfx(SoundEffect.RULE_OUT)
+        } else if (game.foxPosition > prev.foxPosition && prev.culpritId == game.culpritId) {
+            soundManager.playSfx(SoundEffect.FOX_ADVANCE)
+        }
+    }
+
+    LaunchedEffect(uiState.achievements.activeToast) {
+        if (uiState.achievements.activeToast != null) {
+            soundManager.playSfx(SoundEffect.ACHIEVEMENT_UNLOCK)
+        }
+    }
+
+    LaunchedEffect(currentUser?.uid) {
+        if (currentUser != null) {
+            viewModel.syncAchievementsWithCloud()
+            if (uiState.showLeaderboard) {
+                viewModel.refreshLeaderboard()
+            }
+        } else {
+            viewModel.stopLeaderboardObserver()
+        }
+    }
+
+    LaunchedEffect(currentUser?.uid, uiState.playMode) {
+        if (currentUser != null) {
+            val identity = PlayGamesNameProvider.resolveOnlineName(
+                context = context,
+                firebaseUser = currentUser,
+                promptSignInIfNeeded = false,
+            )
+            viewModel.updateOnlineIdentity(identity)
+            viewModel.syncLeaderboardWithCloud()
+        } else {
+            viewModel.updateOnlineIdentity(
+                PlayGamesNameProvider.fallbackFromGoogleUser(context, null)
+            )
+        }
+    }
+
+    Crossfade(
+        targetState = showSplash,
+        animationSpec = tween(durationMillis = 480),
+        label = "splash_to_app_crossfade",
+    ) { showingSplash ->
+        if (showingSplash) {
+            SplashLoadingScreen(
+                isAudioReady = isAudioReady,
+                onFinished = { showSplash = false },
+            )
+            return@Crossfade
+        }
+
+        when (uiState.screen) {
         ScreenDestination.TITLE -> {
             TitleScreen(
                 selectedPlayMode = uiState.playMode,
                 selectedPlayerCount = uiState.selectedPlayerCount,
                 selectedDifficulty = uiState.selectedDifficulty,
-                onSelectPlayMode = viewModel::selectPlayMode,
-                onSelectPlayerCount = viewModel::setPlayerCount,
-                onSelectDifficulty = viewModel::setDifficulty,
-                onStartLocalGame = viewModel::startLocalGame,
-                onOpenLobby = { mode ->
-                    val defaultName = if (mode == PlayMode.ONLINE) {
-                        currentUser?.displayName?.substringBefore(" ").orEmpty()
-                    } else ""
-                    viewModel.openLobby(mode, defaultDisplayName = defaultName)
+                onSelectPlayMode = {
+                    soundManager.playSfx(SoundEffect.UI_TAP)
+                    viewModel.selectPlayMode(it)
                 },
-                onShowRules = { viewModel.toggleHowToPlay(true) },
+                onSelectPlayerCount = {
+                    soundManager.playSfx(SoundEffect.UI_TAP)
+                    viewModel.setPlayerCount(it)
+                },
+                onSelectDifficulty = {
+                    soundManager.playSfx(SoundEffect.UI_TAP)
+                    viewModel.setDifficulty(it)
+                },
+                onStartLocalGame = {
+                    soundManager.playSfx(SoundEffect.UI_TAP)
+                    viewModel.startLocalGame()
+                },
+                onOpenLobby = { mode ->
+                    soundManager.playSfx(SoundEffect.UI_TAP)
+                    viewModel.openLobby(mode)
+                },
+                onShowRules = {
+                    soundManager.playSfx(SoundEffect.UI_TAP)
+                    viewModel.toggleHowToPlay(true)
+                },
+                localPlayerNames = uiState.localPlayerNames,
+                onLocalPlayerNameChange = viewModel::setLocalPlayerName,
+                unlockedAchievements = uiState.achievements.unlockedCount,
+                totalAchievements = uiState.achievements.totalCount,
+                onShowAchievements = {
+                    soundManager.playSfx(SoundEffect.UI_TAP)
+                    viewModel.toggleAchievements(true)
+                },
+                onShowLeaderboard = {
+                    soundManager.playSfx(SoundEffect.UI_TAP)
+                    viewModel.toggleLeaderboard(true)
+                },
+                musicMuted = audioSettings.musicMuted,
+                sfxMuted = audioSettings.sfxMuted,
+                alertsActive = foxAlertState.isActive,
+                onToggleMusicMute = soundManager::toggleMusicMute,
+                onToggleSfxMute = soundManager::toggleSfxMute,
+                onToggleAlerts = {
+                    soundManager.playSfx(SoundEffect.UI_TAP)
+                    requestOrToggleFoxAlerts()
+                },
             )
         }
 
@@ -161,12 +430,17 @@ fun OutfoxedApp() {
                 isSignedIn = currentUser != null,
                 signedInEmail = currentUser?.email,
                 onAuthSuccess = {
-                    val first = auth.currentUser?.displayName?.substringBefore(" ").orEmpty()
-                    if (first.isNotBlank() && uiState.playerName.isBlank()) {
-                        viewModel.setPlayerName(first)
+                    scope.launch {
+                        val identity = PlayGamesNameProvider.resolveOnlineName(
+                            context = context,
+                            firebaseUser = auth.currentUser,
+                            promptSignInIfNeeded = true,
+                        )
+                        viewModel.updateOnlineIdentity(identity)
                     }
                 },
                 onSignOut = {
+                    viewModel.stopLeaderboardObserver()
                     viewModel.leaveMultiplayerSession(goHome = false)
                     signOutGoogle(
                         credentialManager = credentialManager,
@@ -175,6 +449,17 @@ fun OutfoxedApp() {
                     )
                 },
                 onPlayerNameChange = viewModel::setPlayerName,
+                onRenameWifiPlayer = viewModel::renameWifiPlayer,
+                onRefreshPlayGamesName = {
+                    scope.launch {
+                        val identity = PlayGamesNameProvider.resolveOnlineName(
+                            context = context,
+                            firebaseUser = auth.currentUser,
+                            promptSignInIfNeeded = true,
+                        )
+                        viewModel.updateOnlineIdentity(identity)
+                    }
+                },
                 onDifficultyChange = viewModel::setDifficulty,
                 onHostRoom = {
                     if (uiState.playMode == PlayMode.WIFI_LAN) viewModel.hostWifiRoom()
@@ -187,6 +472,8 @@ fun OutfoxedApp() {
                 onStartMatch = viewModel::startMultiplayerMatch,
                 onBack = { viewModel.returnToTitle() },
                 onClearError = viewModel::clearError,
+                allSoundsMuted = audioSettings.allMuted,
+                onToggleMuteAll = soundManager::toggleMuteAll,
             )
         }
 
@@ -259,6 +546,123 @@ fun OutfoxedApp() {
                                     }
 
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box {
+                                            IconButton(
+                                                onClick = { showAudioMenu = true },
+                                                modifier = Modifier.testTag("toolbar_audio_button"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (audioSettings.allMuted) {
+                                                        Icons.AutoMirrored.Rounded.VolumeOff
+                                                    } else {
+                                                        Icons.AutoMirrored.Rounded.VolumeUp
+                                                    },
+                                                    contentDescription = if (audioSettings.allMuted) "Audio muted" else "Audio settings",
+                                                    tint = if (audioSettings.allMuted) ParchmentCream.copy(alpha = 0.55f) else BrassGoldBright,
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = showAudioMenu,
+                                                onDismissRequest = { showAudioMenu = false },
+                                                containerColor = ParchmentCream,
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            if (audioSettings.musicMuted) "Unmute Music" else "Mute Music",
+                                                            color = EspressoInk,
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (audioSettings.musicMuted) Icons.Rounded.MusicOff else Icons.Rounded.MusicNote,
+                                                            contentDescription = null,
+                                                            tint = ForestGreenDeep,
+                                                        )
+                                                    },
+                                                    onClick = { soundManager.toggleMusicMute() },
+                                                    modifier = Modifier.testTag("audio_menu_music_toggle"),
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            if (audioSettings.sfxMuted) "Unmute Sound FX" else "Mute Sound FX",
+                                                            color = EspressoInk,
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (audioSettings.sfxMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                                            contentDescription = null,
+                                                            tint = ForestGreenDeep,
+                                                        )
+                                                    },
+                                                    onClick = { soundManager.toggleSfxMute() },
+                                                    modifier = Modifier.testTag("audio_menu_sfx_toggle"),
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            if (audioSettings.allMuted) "Unmute All" else "Mute All",
+                                                            color = FoxRusset,
+                                                            fontWeight = FontWeight.Bold,
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (audioSettings.allMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                                                            contentDescription = null,
+                                                            tint = FoxRusset,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        soundManager.toggleMuteAll()
+                                                        showAudioMenu = false
+                                                    },
+                                                    modifier = Modifier.testTag("audio_menu_all_toggle"),
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            if (foxAlertState.isActive) "Mute Fox Alerts" else "Enable Fox Alerts",
+                                                            color = ForestGreenDeep,
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (foxAlertState.isActive) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                                                            contentDescription = null,
+                                                            tint = ForestGreenDeep,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showAudioMenu = false
+                                                        requestOrToggleFoxAlerts()
+                                                    },
+                                                    modifier = Modifier.testTag("alerts_menu_toggle"),
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.toggleLeaderboard(true) },
+                                            modifier = Modifier.testTag("toolbar_leaderboard_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Leaderboard,
+                                                contentDescription = "Live leaderboard",
+                                                tint = BrassGoldBright,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.toggleAchievements(true) },
+                                            modifier = Modifier.testTag("toolbar_achievements_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.EmojiEvents,
+                                                contentDescription = "Achievements",
+                                                tint = BrassGoldBright,
+                                            )
+                                        }
                                         IconButton(
                                             onClick = { viewModel.toggleHowToPlay(true) },
                                             modifier = Modifier.testTag("toolbar_rules_button"),
@@ -410,6 +814,7 @@ fun OutfoxedApp() {
                 }
             }
         }
+        }
     }
 
     // Interactive Sliding Brass Clue Decoder Modal
@@ -446,14 +851,185 @@ fun OutfoxedApp() {
     if (uiState.screen == ScreenDestination.GAME && game.isStarted && game.outcome != GameOutcome.ONGOING) {
         GameOverDialog(
             game = game,
+            earnedAchievements = uiState.achievements.newlyUnlockedThisMatch,
+            onViewAchievements = { viewModel.toggleAchievements(true) },
             onPlayAgain = viewModel::handlePlayAgain,
             onReturnToTitle = viewModel::returnToTitle,
+        )
+    }
+
+    // Achievements Modal
+    if (uiState.showAchievements) {
+        AchievementsDialog(
+            snapshot = uiState.achievements,
+            isCloudSynced = currentUser != null,
+            onDismiss = { viewModel.toggleAchievements(false) },
+        )
+    }
+
+    // Live Leaderboard Modal
+    if (uiState.showLeaderboard) {
+        val syncPlayGamesTag = {
+            scope.launch {
+                val identity = PlayGamesNameProvider.resolveOnlineName(
+                    context = context,
+                    firebaseUser = auth.currentUser,
+                    promptSignInIfNeeded = true,
+                )
+                viewModel.updateOnlineIdentity(identity)
+                viewModel.refreshLeaderboard()
+            }
+        }
+        LaunchedEffect(currentUser?.uid, uiState.isPlayGamesConfigured) {
+            if (currentUser != null && uiState.isPlayGamesConfigured &&
+                uiState.onlineNameSource != com.example.game.multiplayer.OnlineNameSource.PLAY_GAMES
+            ) {
+                val identity = PlayGamesNameProvider.resolveOnlineName(
+                    context = context,
+                    firebaseUser = auth.currentUser,
+                    promptSignInIfNeeded = true,
+                )
+                viewModel.updateOnlineIdentity(identity)
+            }
+        }
+        LeaderboardDialog(
+            state = uiState.leaderboard,
+            isSignedIn = currentUser != null,
+            currentUid = currentUser?.uid,
+            publicDisplayName = viewModel.resolveLeaderboardDisplayName(currentUser?.uid.orEmpty()),
+            nameSource = uiState.onlineNameSource,
+            isPlayGamesConfigured = uiState.isPlayGamesConfigured,
+            onSyncPlayGamesName = { syncPlayGamesTag() },
+            onSelectCategory = viewModel::selectLeaderboardCategory,
+            onRefresh = { syncPlayGamesTag() },
+            onAuthSuccess = { syncPlayGamesTag() },
+            onAuthError = viewModel::setLeaderboardError,
+            onDismiss = { viewModel.toggleLeaderboard(false) },
+        )
+    }
+
+    // Floating Achievement Unlock Toast Banner
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        AchievementUnlockBanner(
+            achievementId = uiState.achievements.activeToast,
+            onClick = {
+                viewModel.dismissAchievementToast()
+                viewModel.toggleAchievements(true)
+            },
+            onDismiss = viewModel::dismissAchievementToast,
         )
     }
 
     // How To Play Modal
     if (uiState.showHowToPlay) {
         HowToPlayDialog(onDismiss = { viewModel.toggleHowToPlay(false) })
+    }
+
+    // Fox Escape Alerts Permission Prompt Dialog
+    if (showNotificationPrompt) {
+        AlertDialog(
+            onDismissRequest = {
+                showNotificationPrompt = false
+                foxNotifier.markPrompted()
+            },
+            containerColor = ParchmentCream,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = null,
+                    tint = FoxRusset,
+                )
+            },
+            title = {
+                Text(
+                    text = stringResource(R.string.fox_alert_permission_title),
+                    color = EspressoInk,
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.fox_alert_permission_body),
+                    color = WalnutMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showNotificationPrompt = false
+                        foxNotifier.markPrompted()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            foxNotifier.setAlertsEnabled(true)
+                        }
+                    },
+                    modifier = Modifier.testTag("fox_alerts_allow_button"),
+                    colors = ButtonDefaults.textButtonColors(contentColor = ForestGreenLight),
+                ) {
+                    Text(stringResource(R.string.fox_alert_allow), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showNotificationPrompt = false
+                        foxNotifier.markPrompted()
+                    },
+                    modifier = Modifier.testTag("fox_alerts_not_now_button"),
+                    colors = ButtonDefaults.textButtonColors(contentColor = WalnutMuted),
+                ) {
+                    Text(stringResource(R.string.fox_alert_not_now))
+                }
+            },
+        )
+    }
+
+    // Gentle Settings Shortcut if Notification Permission is Denied
+    if (showNotificationSettingsHint) {
+        AlertDialog(
+            onDismissRequest = { showNotificationSettingsHint = false },
+            containerColor = ParchmentCream,
+            title = {
+                Text(
+                    text = stringResource(R.string.fox_alert_permission_title),
+                    color = EspressoInk,
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.fox_alert_settings_hint),
+                    color = WalnutMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showNotificationSettingsHint = false
+                        foxNotifier.openSystemNotificationSettings(context)
+                    },
+                    modifier = Modifier.testTag("fox_alerts_open_settings_button"),
+                    colors = ButtonDefaults.textButtonColors(contentColor = ForestGreenLight),
+                ) {
+                    Text(stringResource(R.string.fox_alert_open_settings), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showNotificationSettingsHint = false },
+                    colors = ButtonDefaults.textButtonColors(contentColor = WalnutMuted),
+                ) {
+                    Text("Close")
+                }
+            },
+        )
     }
 
     // Confirm Leave / Restart

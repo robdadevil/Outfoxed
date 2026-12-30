@@ -24,16 +24,27 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Leaderboard
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MusicOff
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,6 +62,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.game.model.Difficulty
+import com.example.game.multiplayer.DEFAULT_LOCAL_DETECTIVE_NAMES
 import com.example.game.multiplayer.PlayMode
 import com.example.ui.theme.BrassGold
 import com.example.ui.theme.BrassGoldBright
@@ -73,6 +85,18 @@ fun TitleScreen(
     onStartLocalGame: () -> Unit,
     onOpenLobby: (PlayMode) -> Unit,
     onShowRules: () -> Unit,
+    localPlayerNames: List<String> = DEFAULT_LOCAL_DETECTIVE_NAMES,
+    onLocalPlayerNameChange: (Int, String) -> Unit = { _, _ -> },
+    unlockedAchievements: Int = 0,
+    totalAchievements: Int = 5,
+    onShowAchievements: () -> Unit = {},
+    onShowLeaderboard: () -> Unit = {},
+    musicMuted: Boolean = false,
+    sfxMuted: Boolean = false,
+    alertsActive: Boolean = false,
+    onToggleMusicMute: () -> Unit = {},
+    onToggleSfxMute: () -> Unit = {},
+    onToggleAlerts: () -> Unit = {},
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         Image(
@@ -108,6 +132,54 @@ fun TitleScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                // Top-right Audio Controls Pill (Music & Sound FX)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        color = ForestGreenDeep.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.border(1.dp, BrassGold.copy(alpha = 0.65f), RoundedCornerShape(24.dp)),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onToggleMusicMute,
+                                modifier = Modifier.testTag("title_toggle_music_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (musicMuted) Icons.Rounded.MusicOff else Icons.Rounded.MusicNote,
+                                    contentDescription = if (musicMuted) "Unmute theme song" else "Mute theme song",
+                                    tint = if (musicMuted) ParchmentCream.copy(alpha = 0.5f) else BrassGoldBright,
+                                )
+                            }
+                            IconButton(
+                                onClick = onToggleSfxMute,
+                                modifier = Modifier.testTag("title_toggle_sfx_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (sfxMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = if (sfxMuted) "Unmute sound effects" else "Mute sound effects",
+                                    tint = if (sfxMuted) ParchmentCream.copy(alpha = 0.5f) else BrassGoldBright,
+                                )
+                            }
+                            IconButton(
+                                onClick = onToggleAlerts,
+                                modifier = Modifier.testTag("title_toggle_notifications_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (alertsActive) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                                    contentDescription = stringResource(
+                                        if (alertsActive) R.string.fox_alert_disable_cd else R.string.fox_alert_enable_cd
+                                    ),
+                                    tint = if (alertsActive) BrassGoldBright else ParchmentCream.copy(alpha = 0.5f),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Hero Artwork Card
                 Box(
                     modifier = Modifier
@@ -271,6 +343,58 @@ fun TitleScreen(
                                 }
                             }
 
+                            // Pass & Play Detective Name Changer
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Detective Names",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = EspressoInk,
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    for (seat in 0 until selectedPlayerCount) {
+                                        val fallbackName = DEFAULT_LOCAL_DETECTIVE_NAMES.getOrElse(seat) {
+                                            "Detective ${seat + 1}"
+                                        }
+                                        val value = localPlayerNames.getOrElse(seat) { fallbackName }
+                                        OutlinedTextField(
+                                            value = value,
+                                            onValueChange = { onLocalPlayerNameChange(seat, it) },
+                                            singleLine = true,
+                                            placeholder = { Text(fallbackName, color = WalnutMuted.copy(alpha = 0.65f)) },
+                                            leadingIcon = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(RoundedCornerShape(11.dp))
+                                                        .background(DetectiveColors[seat]),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "${seat + 1}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = ParchmentCream,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                            },
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedTextColor = EspressoInk,
+                                                unfocusedTextColor = EspressoInk,
+                                                focusedBorderColor = ForestGreen,
+                                                unfocusedBorderColor = BrassGold.copy(alpha = 0.55f),
+                                                focusedContainerColor = ParchmentWarm,
+                                                unfocusedContainerColor = ParchmentWarm,
+                                                cursorColor = ForestGreen,
+                                            ),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("local_player_name_$seat"),
+                                        )
+                                    }
+                                }
+                            }
+
                             // Difficulty Selector
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
@@ -363,24 +487,73 @@ fun TitleScreen(
                             )
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onShowRules,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("how_to_play_button"),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.HelpOutline,
+                                    contentDescription = null,
+                                    tint = EspressoInk,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.how_to_play),
+                                    color = EspressoInk,
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onShowAchievements,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("title_achievements_button"),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.EmojiEvents,
+                                    contentDescription = null,
+                                    tint = BrassGold,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "$unlockedAchievements/$totalAchievements",
+                                    color = EspressoInk,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+
                         OutlinedButton(
-                            onClick = onShowRules,
+                            onClick = onShowLeaderboard,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
-                                .testTag("how_to_play_button"),
+                                .testTag("title_leaderboard_button"),
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.HelpOutline,
+                                Icons.Rounded.Leaderboard,
                                 contentDescription = null,
-                                tint = EspressoInk,
+                                tint = ForestGreen,
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = stringResource(R.string.how_to_play),
+                                text = "Live Leaderboard",
                                 color = EspressoInk,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }

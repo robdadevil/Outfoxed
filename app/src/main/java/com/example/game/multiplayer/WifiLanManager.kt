@@ -106,7 +106,7 @@ class WifiLanManager(
         isHost = true
         currentDifficulty = difficulty
         myPlayerId = "host-${UUID.randomUUID().toString().take(6)}"
-        val safeName = hostName.trim().ifBlank { "Host" }.take(18)
+        val safeName = sanitizePlayerName(hostName, fallback = "Host")
         lobbyPlayers = mutableListOf(LobbyPlayer(myPlayerId, safeName, seatIndex = 0))
 
         scope.launch(Dispatchers.IO) {
@@ -153,7 +153,7 @@ class WifiLanManager(
                     return@launch
                 }
 
-                val peerName = joinJson.optString("name", "Detective").trim().ifBlank { "Detective" }.take(18)
+                val peerName = sanitizePlayerName(joinJson.optString("name", "Detective"), fallback = "Detective")
                 val peerId = "peer-${UUID.randomUUID().toString().take(6)}"
                 val seat = nextAvailableSeat()
                 val newPlayer = LobbyPlayer(peerId, peerName, seat)
@@ -181,21 +181,33 @@ class WifiLanManager(
                     } catch (_: Exception) {
                         continue
                     }
-                    if (obj.optString("type") == "ACTION") {
-                        val actionType = GameStateCodec.safeEnum<ActionType>(obj.optString("actionType"))
-                            ?: continue
-                        val target = if (obj.has("targetValue") && !obj.isNull("targetValue")) {
-                            obj.optString("targetValue").take(64)
-                        } else null
-                        onEvent(
-                            LanEvent.ActionReceived(
-                                PlayerAction(
-                                    actionType = actionType,
-                                    targetValue = target,
-                                    senderId = peerId,
+                    when (obj.optString("type")) {
+                        "ACTION" -> {
+                            val actionType = GameStateCodec.safeEnum<ActionType>(obj.optString("actionType"))
+                                ?: continue
+                            val target = if (obj.has("targetValue") && !obj.isNull("targetValue")) {
+                                obj.optString("targetValue").take(64)
+                            } else null
+                            onEvent(
+                                LanEvent.ActionReceived(
+                                    PlayerAction(
+                                        actionType = actionType,
+                                        targetValue = target,
+                                        senderId = peerId,
+                                    )
                                 )
                             )
-                        )
+                        }
+                        "RENAME" -> {
+                            val renamed = sanitizePlayerName(obj.optString("name"), fallback = "Detective")
+                            synchronized(lobbyPlayers) {
+                                val idx = lobbyPlayers.indexOfFirst { it.id == peerId }
+                                if (idx >= 0) {
+                                    lobbyPlayers[idx] = lobbyPlayers[idx].copy(displayName = renamed)
+                                }
+                            }
+                            broadcastLobby()
+                        }
                     }
                 }
                 removePeer(conn)
@@ -223,6 +235,29 @@ class WifiLanManager(
         if (!isHost) return
         currentDifficulty = difficulty
         broadcastLobby()
+    }
+
+    fun updateMyName(rawName: String) {
+        val safeName = sanitizePlayerName(rawName, fallback = if (isHost) "Host" else "Detective")
+        if (isHost) {
+            synchronized(lobbyPlayers) {
+                val idx = lobbyPlayers.indexOfFirst { it.id == myPlayerId }
+                if (idx >= 0) {
+                    lobbyPlayers[idx] = lobbyPlayers[idx].copy(displayName = safeName)
+                }
+            }
+            broadcastLobby()
+        } else {
+            val writer = clientWriter ?: return
+            scope.launch(Dispatchers.IO) {
+                val payload = JSONObject()
+                    .put("type", "RENAME")
+                    .put("name", safeName)
+                if (!sendLine(writer, payload)) {
+                    onEvent(LanEvent.Disconnected)
+                }
+            }
+        }
     }
 
     fun broadcastLobby() {
@@ -333,7 +368,7 @@ class WifiLanManager(
             onEvent(LanEvent.Error("Enter a valid Wi-Fi IP address and port."))
             return
         }
-        val safeName = playerName.trim().ifBlank { "Detective" }.take(18)
+        val safeName = sanitizePlayerName(playerName, fallback = "Detective")
 
         scope.launch(Dispatchers.IO) {
             try {
