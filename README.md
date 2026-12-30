@@ -1,23 +1,22 @@
-# Outfoxed
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
 
-A digital cooperative whodunit board game for Android, built with Kotlin and Jetpack Compose.
+# Run and deploy your AI Studio app
 
-## Download APK
+This contains everything you need to run your app locally.
 
-Every push to `main` (or manual run from the **Actions** tab) automatically builds a fresh Android APK and publishes it to **GitHub Releases**:
+View your app in AI Studio: https://ai.studio/apps/ba031fbc-1377-4973-b363-507677a8dde4
 
-1. Open the **Releases** tab on this repository.
-2. Download **`Outfoxed.apk`** from the **Latest** release.
-3. Open the file on your Android device to install (allow installing from your browser/files app if prompted).
+## Run Locally
 
-You can also grab past builds for 90 days from the **Actions → Build & Publish Android APK → Artifacts** section, or trigger a new build anytime using **Run workflow**.
+**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
 
-## Features
 
-- Cooperative mystery gameplay (1–4 players) with Pass & Play, local Wi-Fi LAN, and online multiplayer
-- Animated splash title screen and loading sequence
-- Cozy looping mystery theme song and board-game sound effects with mute controls
-- Custom detective names & Google Play Games gamer tags for online play and live leaderboards
-- Live global leaderboard (Most Wins, Games Played, Most Losses, Weekly Wins, Monthly Wins)
-- Achievements synced locally and with Google Sign-In
-- Optional Fox Escape Alerts notifications (including a 12-hour inactivity reminder)
+1. Open Android Studio
+2. Select **Open** and choose the directory containing this project
+3. Allow Android Studio to fix any incompatibilities as it imports the project.
+4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
+5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
+6. Run the app on an emulator or physical device
+7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.
