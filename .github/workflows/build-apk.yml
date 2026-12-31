@@ -39,7 +39,7 @@ jobs:
           log-accepted-android-sdk-licenses: true
           packages: ''
 
-      - name: Accept Licenses & Install Android SDK 35
+      - name: Accept Licenses & Install Android SDK 36
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
@@ -66,7 +66,7 @@ jobs:
             exit "$LIC_RC"
           fi
 
-          REQUIRED_PKGS=("platform-tools" "platforms;android-37" "build-tools;37.0.0")
+          REQUIRED_PKGS=("platform-tools" "platforms;android-36" "build-tools;36.0.0")
           set +o pipefail
           yes | "$SDKMANAGER_BIN" --install "${REQUIRED_PKGS[@]}"
           INST_RC=${PIPESTATUS[1]:-0}
@@ -88,7 +88,7 @@ jobs:
               exit 1
             fi
           done
-          echo "Android SDK 35 licenses accepted & packages verified."
+          echo "Android SDK 36 licenses accepted & packages verified."
 
       - name: Setup Gradle Cache
         uses: gradle/actions/setup-gradle@v4
@@ -102,9 +102,12 @@ jobs:
       - name: Ensure Release Keystore
         run: |
           set -euo pipefail
-          if [ ! -f debug.keystore ]; then
+          DEBUG_KEYSTORE="$GITHUB_WORKSPACE/debug.keystore"
+          RELEASE_KEYSTORE="$GITHUB_WORKSPACE/my-upload-key.jks"
+
+          if [ ! -f "$DEBUG_KEYSTORE" ]; then
             keytool -genkeypair -noprompt \
-              -keystore debug.keystore \
+              -keystore "$DEBUG_KEYSTORE" \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
@@ -113,9 +116,9 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          if [ ! -f my-upload-key.jks ]; then
+          if [ ! -f "$RELEASE_KEYSTORE" ]; then
             keytool -genkeypair -noprompt \
-              -keystore my-upload-key.jks \
+              -keystore "$RELEASE_KEYSTORE" \
               -storepass android \
               -alias upload \
               -keypass android \
@@ -124,7 +127,7 @@ jobs:
               -validity 10000 \
               -dname "CN=Outfoxed Release,O=Outfoxed,C=US"
           fi
-          echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PATH=$RELEASE_KEYSTORE" >> "$GITHUB_ENV"
           echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
 
@@ -192,7 +195,7 @@ jobs:
               INSTALLED=$("$SDKMANAGER_BIN" --list_installed 2>&1 || true)
               echo "$INSTALLED"
               echo "--- Required Packages Check ---"
-              for pkg in "platform-tools" "platforms;android-37" "build-tools;37.0.0"; do
+              for pkg in "platform-tools" "platforms;android-36" "build-tools;36.0.0"; do
                 if ! grep -Fq "$pkg" <<< "$INSTALLED"; then
                   echo "MISSING PACKAGE: $pkg"
                 fi
